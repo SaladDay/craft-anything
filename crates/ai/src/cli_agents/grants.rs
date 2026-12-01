@@ -137,6 +137,9 @@ const DECLARED: &[Declared] = &[
     // `kimi acp` takes our server in `session/new` and asks with `session/request_permission`;
     // its print mode (`kimi -p`) has neither, so it isn't used. No live run has checked either yet.
     Declared { id: "kimi-code", path: Path::Acp, tool_server: Given::Yes, approvals: Given::Yes, mid_turn_notes: Given::No, shell: ShellLimit::NotByUs },
+    // `mcode acp` takes our server in `session/new`, and a `session/request_permission` it sends
+    // comes to us; in a live run its own permission mode let edits and commands through unasked.
+    Declared { id: "minimax-code", path: Path::Acp, tool_server: Given::Yes, approvals: Given::Yes, mid_turn_notes: Given::No, shell: ShellLimit::NotByUs },
     // Its headless profile takes a patch overlay that holds the server, but no run has checked
     // that what it wants to do reaches our approval policy.
     Declared {
