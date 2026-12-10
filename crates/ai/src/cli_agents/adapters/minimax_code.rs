@@ -58,6 +58,17 @@ impl AgentAdapter for MiniMaxCode {
         true
     }
 
+    /// Thinking is part of each model value (`m:minimax:MiniMax-M3:v:thinking`), and only the model
+    /// is sent with `session/set_config_option`, so a separate thinking depth would be ignored.
+    fn validate_model(&self, _config: &BackendConfig, options: &BackendOptions, _directory: Option<&Path>, stop: &Stop) -> Result<(), ToolError> {
+        stop.check()?;
+        if options.cli_thinking.is_some() {
+            return Err(ToolError::invalid("MiniMax Code has no separate thinking depth: thinking is part of its model variants.")
+                .with_remediation("Choose a model variant instead, such as `m:minimax:MiniMax-M3:v:thinking`."));
+        }
+        Ok(())
+    }
+
     fn model_in_use(&self, options: Option<&BackendOptions>) -> Option<String> {
         Some(chosen_model(options).unwrap_or_else(|| "MiniMax Code default".into()))
     }
@@ -150,6 +161,16 @@ mod tests {
         let ids: Vec<String> = catalogue(&options).into_iter().map(|m| m.id).collect();
         assert_eq!(ids, ["m:minimax:MiniMax-M3:v:", "m:minimax:MiniMax-M3:v:thinking"]);
         assert!(catalogue(&[]).is_empty());
+    }
+
+    #[test]
+    fn a_separate_thinking_selection_is_refused() {
+        let config = BackendConfig { name: "MiniMax Code".into(), kind: crate::BackendKind::AgentCli, model: "minimax-code".into(), base_url: None, ssh_host: None, enabled: true };
+        let model = BackendOptions { cli_model: Some("m:minimax:MiniMax-M3:v:thinking".into()), ..Default::default() };
+        assert!(MiniMaxCode.validate_model(&config, &model, None, &Stop::default()).is_ok());
+        let thinking = BackendOptions { cli_thinking: Some(crate::Effort::High), ..model };
+        let error = MiniMaxCode.validate_model(&config, &thinking, None, &Stop::default()).expect_err("thinking is a model variant");
+        assert!(error.remediation.as_deref().is_some_and(|fix| fix.contains("model variant")));
     }
 
     fn finish(c: &mut dyn Conversation) -> Vec<AgentEvent> {
