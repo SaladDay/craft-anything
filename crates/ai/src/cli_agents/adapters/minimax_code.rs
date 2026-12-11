@@ -58,10 +58,16 @@ impl AgentAdapter for MiniMaxCode {
         true
     }
 
-    /// Thinking is part of each model value (`m:minimax:MiniMax-M3:v:thinking`), and only the model
-    /// is sent with `session/set_config_option`, so a separate thinking depth would be ignored.
+    /// Only the options are checked here: the model goes to `session/set_config_option`.
     fn validate_model(&self, _config: &BackendConfig, options: &BackendOptions, _directory: Option<&Path>, stop: &Stop) -> Result<(), ToolError> {
         stop.check()?;
+        self.validate_options(options)
+    }
+
+    /// Thinking is part of each model value (`m:minimax:MiniMax-M3:v:thinking`), and only the model
+    /// is sent with `session/set_config_option`, so a separate saved thinking depth would be ignored.
+    /// ACP startup checks this before the process starts.
+    fn validate_options(&self, options: &BackendOptions) -> Result<(), ToolError> {
         if options.cli_thinking.is_some() {
             return Err(ToolError::invalid("MiniMax Code has no separate thinking depth: thinking is part of its model variants.")
                 .with_remediation("Choose a model variant instead, such as `m:minimax:MiniMax-M3:v:thinking`."));
@@ -168,9 +174,43 @@ mod tests {
         let config = BackendConfig { name: "MiniMax Code".into(), kind: crate::BackendKind::AgentCli, model: "minimax-code".into(), base_url: None, ssh_host: None, enabled: true };
         let model = BackendOptions { cli_model: Some("m:minimax:MiniMax-M3:v:thinking".into()), ..Default::default() };
         assert!(MiniMaxCode.validate_model(&config, &model, None, &Stop::default()).is_ok());
-        let thinking = BackendOptions { cli_thinking: Some(crate::Effort::High), ..model };
+        let thinking = BackendOptions { cli_thinking: Some(crate::Effort::High), ..model.clone() };
         let error = MiniMaxCode.validate_model(&config, &thinking, None, &Stop::default()).expect_err("thinking is a model variant");
         assert!(error.remediation.as_deref().is_some_and(|fix| fix.contains("model variant")));
+
+        assert!(MiniMaxCode.validate_options(&model).is_ok(), "a model variant alone is accepted");
+        assert!(MiniMaxCode.validate_options(&thinking).is_err(), "saved thinking is refused for ACP startup");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let dir = tempfile::tempdir().unwrap();
+            let program = dir.path().join("mcode");
+            // Records that it was started, then exits.
+            std::fs::write(&program, "#!/bin/sh\nprintf started > \"$(dirname \"$0\")/started\"\n").unwrap();
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let started = dir.path().join("started");
+            let thinking = BackendOptions {
+                command: Some(program.display().to_string()),
+                cli_model: Some("m:minimax:MiniMax-M3:v:thinking".into()),
+                cli_thinking: Some(crate::Effort::High),
+                ..Default::default()
+            };
+            let mut spec = CliSpec::new(config, thinking, false, None);
+            spec.deep = true;
+            spec.project = Some(dir.path().to_path_buf());
+            spec.builder = Some(super::super::super::Builder { investigation: None, inbox: dir.path().to_path_buf() });
+            let mut c = super::super::super::acp_for(&spec).expect("MiniMax Code goes over ACP");
+            c.send("Build the page.");
+            let events = finish(&mut c);
+            assert!(events.iter().any(|e| matches!(e, AgentEvent::Error { message, .. } if message.contains("no separate thinking depth"))), "{events:?}");
+            assert!(!started.exists(), "refused before mcode starts");
+
+            spec.options.cli_thinking = None;
+            let mut c = super::super::super::acp_for(&spec).expect("MiniMax Code goes over ACP");
+            c.send("Build the page.");
+            finish(&mut c);
+            assert!(started.exists(), "a model variant with cli_thinking None still starts mcode");
+        }
     }
 
     fn finish(c: &mut dyn Conversation) -> Vec<AgentEvent> {
